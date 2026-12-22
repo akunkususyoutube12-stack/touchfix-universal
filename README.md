@@ -163,6 +163,10 @@ build.sh                build + tes
 
 Magisk → Modules → TouchFix Universal → Remove → reboot. File `touchfix-ts.*` di `/data/system/devices/` ikut dihapus. Untuk mematikan seketika tanpa reboot: `su -c 'touchfix off'`.
 
+## Lisensi
+
+[MIT](LICENSE). Bebas dipakai, diubah, dan dibagikan, termasuk untuk keperluan komersial, asal pemberitahuan hak cipta dan teks lisensinya tetap disertakan. Tanpa garansi apa pun.
+
 ---
 
 Dibuat oleh Drz.
