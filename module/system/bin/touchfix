@@ -1,0 +1,138 @@
+#!/system/bin/sh
+# TouchFix Universal - perintah pengaturan (jalankan pakai root)
+export PATH=/system/bin:/system/xbin:/vendor/bin:$PATH
+MODDIR=${TOUCHFIX_MODDIR:-/data/adb/modules/touchfix_universal}
+BIN=${TOUCHFIX_BIN:-$MODDIR/bin/tfbridge}
+CFG=${TOUCHFIX_CFG:-$MODDIR/config.txt}
+LOG=${TOUCHFIX_LOG:-$MODDIR/log.txt}
+
+if [ "$(id -u)" != "0" ]; then
+  echo "Harus pakai root:  su -c 'touchfix $*'"
+  exit 1
+fi
+if [ ! -x "$BIN" ]; then
+  echo "TouchFix Universal belum terpasang / HP belum di-reboot setelah pasang modul."
+  exit 1
+fi
+
+setcfg() {
+  if grep -q "^$1=" "$CFG" 2>/dev/null; then
+    sed -i "s|^$1=.*|$1=$2|" "$CFG"
+  else
+    echo "$1=$2" >> "$CFG"
+  fi
+}
+isnum() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+apply() { "$BIN" reload; }
+start() { "$BIN" start -z "$(date +%z)"; }
+
+usage() {
+  cat <<'EOF'
+TouchFix Universal - sambung sentuhan putus + filter ghost touch
+
+  su -c touchfix              status
+  su -c 'touchfix on'         nyalakan
+  su -c 'touchfix off'        matikan (tetap mati walau reboot)
+  su -c 'touchfix restart'    jalankan ulang
+
+  su -c 'touchfix jeda 80'    putus sampai 80 ms disambung (20-250, bawaan 80)
+                              naikkan kalau masih putus, turunkan kalau
+                              lepas jari terasa telat
+  su -c 'touchfix tap 20'     sama, untuk tap singkat (0-60, bawaan 20)
+  su -c 'touchfix scroll on'  usapan cepat (scroll) dilepas tanpa jeda supaya
+                              scroll lancar (bawaan). 'off' = semua geser
+                              ditahan selama jeda
+  su -c 'touchfix ghost auto' filter ghost nyala sendiri kalau terdeteksi
+  su -c 'touchfix ghost on'   filter ghost selalu nyala (sentuhan muncul 12 ms
+                              lebih lambat, sentuhan < 12 ms dibuang)
+  su -c 'touchfix ghost on 30'  filter lebih kuat: buang sentuhan < 30 ms
+                              (5-60; makin besar makin kuat, tap makin lambat)
+  su -c 'touchfix ghost off'  filter ghost mati
+  su -c 'touchfix macet 10'   sentuhan yang diam 10 detik dilepas paksa
+                              (untuk ghost yang nyangkut; 0 = mati)
+
+  su -c 'touchfix stat'       statistik + saran pengaturan
+  su -c 'touchfix live'       pantau langsung (tiap sambungan/ghost dicatat)
+  su -c 'touchfix log'        lihat catatan
+  su -c 'touchfix cek'        cek layar sentuh & dukungan HP
+  su -c 'touchfix reset'      kembalikan pengaturan bawaan
+
+DARURAT: tahan Vol+ & Vol- 3 detik = TouchFix langsung mati.
+EOF
+}
+
+cmd=${1:-status}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  status|st)
+    "$BIN" status ;;
+  on|nyala)
+    setcfg BRIDGE 1
+    start
+    sleep 3
+    "$BIN" status ;;
+  off|mati)
+    setcfg BRIDGE 0
+    "$BIN" stop ;;
+  restart|ulang)
+    "$BIN" stop >/dev/null
+    setcfg BRIDGE 1
+    start
+    sleep 3
+    "$BIN" status ;;
+  jeda|hold)
+    if ! isnum "$1" || [ "$1" -lt 20 ] || [ "$1" -gt 250 ]; then
+      echo "Pakai: touchfix jeda <20-250>   (sekarang: $(sed -n 's/^HOLD=//p' "$CFG"))"; exit 1
+    fi
+    setcfg HOLD "$1"; echo "Jeda sambung = $1 ms"; apply ;;
+  tap)
+    if ! isnum "$1" || [ "$1" -gt 60 ]; then
+      echo "Pakai: touchfix tap <0-60>   (sekarang: $(sed -n 's/^TAP=//p' "$CFG"))"; exit 1
+    fi
+    setcfg TAP "$1"; echo "Jeda tap = $1 ms"; apply ;;
+  ghost)
+    case "$1" in
+      auto|on|off) ;;
+      *) echo "Pakai: touchfix ghost auto|on|off [5-60]"; exit 1 ;;
+    esac
+    if [ -n "$2" ]; then
+      if ! isnum "$2" || [ "$2" -lt 5 ] || [ "$2" -gt 60 ]; then echo "Kekuatan filter: 5-60 (ms)"; exit 1; fi
+      setcfg GHOSTMS "$2"
+    fi
+    setcfg GHOST "$1"; echo "Filter ghost = $1${2:+ ($2 ms)}"; apply ;;
+  scroll|flick)
+    case "$1" in
+      on) setcfg FLICK 1; echo "Scroll cepat: on (usapan cepat dilepas tanpa jeda)" ;;
+      off) setcfg FLICK 0; echo "Scroll cepat: off (semua geser ditahan selama jeda)" ;;
+      *) echo "Pakai: touchfix scroll on|off"; exit 1 ;;
+    esac
+    apply ;;
+  macet|stuck)
+    if ! isnum "$1" || { [ "$1" -ne 0 ] && { [ "$1" -lt 2 ] || [ "$1" -gt 3600 ]; }; }; then
+      echo "Pakai: touchfix macet <0 | 2-3600 detik>"; exit 1
+    fi
+    setcfg STUCK "$1"
+    if [ "$1" = 0 ]; then echo "Lepas paksa sentuhan nyangkut: mati"; else echo "Sentuhan diam $1 detik dilepas paksa"; fi
+    apply ;;
+  layar|dev)
+    v=$1; [ "$v" = auto ] && v=
+    setcfg DEV "$v"; echo "Layar sentuh: ${v:-otomatis} (berlaku setelah: touchfix restart)" ;;
+  stat|statistik)
+    "$BIN" stat ;;
+  live|pantau)
+    "$BIN" live "${1:-60}" ;;
+  log)
+    n=$1; isnum "$n" || n=40
+    tail -n "$n" "$LOG" 2>/dev/null || echo "Belum ada log." ;;
+  cek|probe)
+    "$BIN" probe ;;
+  reset)
+    for kv in HOLD=80 TAP=20 GHOST=auto GHOSTMS=12 FLICK=1 STUCK=0 DEV=; do setcfg "${kv%%=*}" "${kv#*=}"; done
+    echo "Pengaturan kembali ke bawaan."; apply ;;
+  versi|version)
+    "$BIN" version ;;
+  help|bantuan|-h|--help)
+    usage ;;
+  *)
+    echo "Perintah tidak dikenal: $cmd"; echo; usage; exit 1 ;;
+esac

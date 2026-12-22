@@ -1,0 +1,72 @@
+mark tap
+d 0 500 1000
+w 60
+u 0
+w 300
+mark drop30
+d 0 500 1000
+g 0 500 1000 560 1000 300
+u 0
+w 30
+d 0 565 1000
+g 0 565 1000 620 1000 200
+u 0
+w 300
+mark drop150
+d 0 300 1500
+g 0 300 1500 320 1500 300
+u 0
+w 150
+d 0 320 1500
+w 200
+u 0
+w 300
+mark two
+d 0 200 2000
+w 50
+d 1 800 600
+g 1 800 600 830 650 200
+u 1
+w 40
+d 2 834 653
+g 2 834 653 870 690 150
+u 2
+w 20
+u 0
+w 300
+mark flick
+d 0 540 1800
+g 0 540 1800 540 1300 150
+u 0
+w 300
+mark key
+k 143 1
+k 143 0
+w 300
+mark kill9
+d 0 700 700
+w 100
+x kill -9 $(sed -n 's/^pid=//p' /tmp/run/state)
+w 200
+m 0 710 710
+w 50
+u 0
+w 6000
+mark afterrestart
+d 0 400 400
+w 60
+u 0
+w 300
+mark emergency
+v 115 1
+v 114 1
+w 3600
+v 115 0
+v 114 0
+w 2000
+mark afteremerg
+d 0 100 100
+w 60
+u 0
+w 300
+mark end

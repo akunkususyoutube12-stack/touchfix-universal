@@ -1,0 +1,28 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+mkdir -p /tmp /mod
+export TOUCHFIX_MODDIR=/mod TOUCHFIX_RUNDIR=/tmp/run TOUCHFIX_DEVCFG_OUT=/tmp/devices TOUCHFIX_DEVCFG_ROOTS=/vendor/usr
+export TOUCHFIX_DUMPSYS=/fake_dumpsys.sh FAKE_DUMP_COUNTER=/tmp/dc TOUCHFIX_RETRY_MS=1500
+printf 'BRIDGE=1\nHOLD=80\nTAP=20\nGHOST=auto\nSTUCK=0\n' > /mod/config.txt
+echo "=== VMSTART $(uname -r)"
+/uinj /scenario.txt > /tmp/in.txt 2>&1 &
+sleep 1
+/evrec fts_ts F 90 > /tmp/f.txt 2>&1 &
+/evrec touchfix-ts V 90 > /tmp/v.txt 2>&1 &
+echo "=== PROBE"; /tfbridge probe
+/tfbridge start -f -z +0000 > /tmp/tf.out 2>&1 &
+i=0; while ! grep -q phase=run /tmp/run/state 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done
+echo "=== RUN after $i polls"; /tfbridge status
+touch /tmp/go
+i=0; while ! grep -q DONE /tmp/in.txt && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+echo "=== STATUS END"; /tfbridge status; ps | grep -v grep | grep evrec
+sleep 1
+for f in in f v; do echo "=== FILE $f"; cat /tmp/$f.txt; done
+echo "=== FILE log"; cat /mod/log.txt
+echo "=== FILE cfg"; cat /mod/config.txt
+echo "=== FILE idc"; cat /tmp/devices/idc/touchfix-ts.idc
+echo "=== FILE tfout"; cat /tmp/tf.out
+echo "=== VMEND"
+poweroff -f

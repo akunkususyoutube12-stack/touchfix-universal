@@ -1,0 +1,9 @@
+# Pengaturan TouchFix Universal. Ubah lewat Termux: su -c 'touchfix help'
+BRIDGE=1
+HOLD=80
+TAP=20
+GHOST=auto
+GHOSTMS=12
+FLICK=1
+STUCK=0
+DEV=
