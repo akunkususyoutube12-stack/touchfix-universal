@@ -40,6 +40,13 @@ class Env:
         self.log = os.path.join(self.dir, 'log.txt')
         self.run = os.path.join(self.dir, 'run')
         self.devcfg = os.path.join(self.dir, 'devices')
+        self.psy = os.path.join(self.dir, 'psy')  # /sys/class/power_supply palsu
+        for name, files in (('usb', {'type': 'USB', 'online': '0'}),
+                            ('battery', {'type': 'Battery', 'status': 'Discharging'})):
+            os.makedirs(os.path.join(self.psy, name))
+            for k, v in files.items():
+                with open(os.path.join(self.psy, name, k), 'w') as f:
+                    f.write(v + '\n')
         roots = os.path.join(self.dir, 'roots')
         os.makedirs(os.path.join(roots, 'vendor/usr/idc'))
         if idc is not None:
@@ -54,7 +61,8 @@ class Env:
                         TOUCHFIX_RUNDIR=self.run, TOUCHFIX_DEVCFG_OUT=self.devcfg,
                         TOUCHFIX_DEVCFG_ROOTS=os.path.join(roots, 'vendor/usr'), TOUCHFIX_DUMPSYS=DUMPSYS,
                         FAKE_DUMP_MODE=dump_mode, FAKE_DUMP_COUNTER=os.path.join(self.dir, 'dcount'),
-                        TOUCHFIX_RETRY_MS='1500')
+                        TOUCHFIX_RETRY_MS='1500', TOUCHFIX_PSY=self.psy,
+                        TOUCHFIX_CHGNODE=os.path.join(self.dir, 'no_chip_node'))
         self.env.update(extra or {})
         self.tsw = os.open(self.ts, os.O_RDWR | os.O_NONBLOCK)
         self.kw = os.open(self.keys, os.O_RDWR | os.O_NONBLOCK)
@@ -128,6 +136,23 @@ class Env:
             psleep(step_ms / 1000)
             self.move(slot, int(x0 + (x1 - x0) * i / n), int(y0 + (y1 - y0) * i / n))
         return x1, y1
+
+    def charge(self, on):
+        with open(os.path.join(self.psy, 'usb', 'online'), 'w') as f:
+            f.write('1\n' if on else '0\n')
+
+    def state(self, k):
+        try:
+            for l in open(os.path.join(self.run, 'state')):
+                if l.startswith(k + '='):
+                    return l.strip().split('=', 1)[1]
+        except FileNotFoundError:
+            pass
+        return None
+
+    def plug(self):
+        self.charge(1)
+        self.wait(lambda: 'mode cas AKTIF' in self.logtxt(), 3, 'mode cas AKTIF')
 
     def stop(self):
         if self.p.poll() is None:
@@ -853,6 +878,229 @@ def t34_flick_that_stops_before_lift_keeps_hold():
             check('swipe that stopped before lift keeps full HOLD', 75 <= rel <= 95, '%.1f ms' % rel)
         else:
             check('stopped swipe produced a contact', False)
+    finally:
+        e.stop()
+
+
+@test
+def t35_charging_mode_on_off():
+    e = Env('cas')
+    try:
+        e.wait_grab()
+        t_down = e.down(0, 300, 300); psleep(0.02); e.up(0)
+        time.sleep(0.15)
+        cs, _ = decode(e.lines())
+        check('cas: not charging -> 20ms tap passes', len(cs) == 1, str(len(cs)))
+        if cs:
+            lat = (cs[0]['t0'] - t_down) / 1000
+            check('cas: not charging -> no down delay', lat < 5, '%.1f ms' % lat)
+        e.plug()
+        st = e.cmd('status')
+        check('status: charging mode active', 'SEDANG DICAS -> aktif' in st and 'filter 30 ms' in st, st)
+        e.down(0, 600, 600); psleep(0.02); e.up(0)              # 20 ms phantom while charging
+        time.sleep(0.15)
+        n1 = len(decode(e.lines())[0])
+        check('cas: 20ms phantom removed while charging', n1 == 1, str(n1))
+        t_down = e.down(0, 300, 900); psleep(0.07); e.up(0)     # real 70 ms tap
+        time.sleep(0.2)
+        cs, _ = decode(e.lines())
+        check('cas: real 70ms tap kept', len(cs) == 2, str(len(cs)))
+        if len(cs) == 2:
+            lat = (cs[1]['t0'] - t_down) / 1000
+            check('cas: down delayed ~30ms while charging', 28 <= lat <= 42, '%.1f ms' % lat)
+        e.charge(0)
+        e.wait(lambda: 'mode cas selesai' in e.logtxt(), 5, 'mode cas selesai')
+        t_down = e.down(0, 300, 1500); psleep(0.02); e.up(0)
+        time.sleep(0.15)
+        cs, _ = decode(e.lines())
+        check('cas: after unplug 20ms tap passes again', len(cs) == 3, str(len(cs)))
+        if len(cs) == 3:
+            lat = (cs[2]['t0'] - t_down) / 1000
+            check('cas: after unplug no down delay', lat < 5, '%.1f ms' % lat)
+        time.sleep(2.6)
+        st = e.cmd('stat')
+        check('stat: ghost removed while charging counted', '1 dibuang (1 saat dicas)' in st, st)
+        check('status: not charging any more', 'tidak dicas' in e.cmd('status'))
+    finally:
+        e.stop()
+
+
+@test
+def t36_jumpy_ghost_vs_real_swipe():
+    e = Env('casjump', cfg={'GHOST': 'on', 'GHOSTMS': '30'})
+    try:
+        e.wait_grab()
+        # tanpa cas, filter ghost on: di v2.1 ghost yang melompat lolos karena dianggap "bergerak"
+        e.down(0, 500, 500); psleep(0.004); e.move(0, 650, 520); psleep(0.004)
+        e.move(0, 500, 510); psleep(0.004); e.up(0)
+        time.sleep(0.15)
+        n0 = len(decode(e.lines())[0])
+        check('ghost on, not charging: jumping ghost removed', n0 == 0, str(n0))
+        e.plug()
+        e.down(0, 500, 1500); psleep(0.004); e.move(0, 650, 1520); psleep(0.004)
+        e.move(0, 480, 1700); psleep(0.004); e.move(0, 640, 1650); psleep(0.004); e.up(0)
+        time.sleep(0.15)
+        n1 = len(decode(e.lines())[0])
+        check('cas: jumping ghost removed', n1 == n0, '%d -> %d' % (n0, n1))
+        t_down = e.down(0, 300, 1000)
+        e.drag(0, 300, 1000, 300, 1200, 16, 4)                 # real swipe start: smooth, one direction
+        psleep(0.05); e.up(0)
+        time.sleep(0.25)
+        cs, _ = decode(e.lines())
+        check('cas: real swipe kept', len(cs) == n0 + 1, str(len(cs)))
+        if len(cs) == n0 + 1:
+            lat = (cs[-1]['t0'] - t_down) / 1000
+            check('cas: smooth swipe confirmed early by movement (<22ms)', lat < 22, '%.1f ms' % lat)
+    finally:
+        e.stop()
+
+
+@test
+def t37_charging_spike_removed():
+    e = Env('casspike')
+    try:
+        e.wait_grab()
+        e.plug()
+        e.down(0, 500, 1000)
+        e.drag(0, 500, 1000, 560, 1000, 120)
+        psleep(0.008); e.move(0, 900, 1600)                    # derau: loncat jauh satu frame
+        psleep(0.008); e.move(0, 565, 1000)                    # balik ke posisi jari
+        e.drag(0, 565, 1000, 600, 1000, 64)
+        psleep(0.008); e.move(0, 600, 1300)                    # jari memang pindah lalu diam
+        psleep(0.06); e.up(0)
+        time.sleep(0.3)
+        cs, _ = decode(e.lines())
+        check('spike: one contact', len(cs) == 1, str(len(cs)))
+        pts = cs[0]['pts'] if cs else []
+        check('spike: jump to 900,1600 never sent', not any(x == 900 or y == 1600 for _, x, y in pts),
+              str([p[1:] for p in pts if p[1] > 650]))
+        hit = [p for p in pts if p[2] == 1300]
+        check('spike: real move that stays is sent', bool(hit))
+        if cs:
+            check('spike: contact released normally', cs[0]['t1'] is not None)
+        time.sleep(2.6)
+        st = e.cmd('stat')
+        check('stat: spike counted', 'Loncatan    : 1 posisi meloncat diredam' in st, st)
+    finally:
+        e.stop()
+
+
+@test
+def t38_charging_mode_off():
+    e = Env('casoff', cfg={'CAS': '0'})
+    try:
+        e.wait_grab()
+        e.charge(1)
+        e.wait(lambda: e.state('chg') == '1', 3, 'chg=1 in state')
+        t_down = e.down(0, 600, 600); psleep(0.02); e.up(0)
+        time.sleep(0.15)
+        cs, _ = decode(e.lines())
+        check('cas off: 20ms tap passes while charging', len(cs) == 1, str(len(cs)))
+        if cs:
+            check('cas off: no down delay', (cs[0]['t0'] - t_down) / 1000 < 5)
+        st = e.cmd('status')
+        check('status: cas off but charging shown', 'Mode cas    : off' in st and 'sedang dicas' in st, st)
+        check('no AKTIF log when cas off', 'mode cas AKTIF' not in e.logtxt())
+    finally:
+        e.stop()
+
+
+@test
+def t39_charging_reload_and_chip_info():
+    e = Env('casreload', extra={'TOUCHFIX_CHGNODE': os.path.join(WORK, 'chip_node')})
+    try:
+        with open(os.path.join(WORK, 'chip_node'), 'w') as f:
+            f.write('Charger Mode:On\nCharger Reg(0x8B):1\n')
+        e.wait_grab()
+        e.plug()
+        st = e.cmd('status')
+        check('status: chip charger mode shown', 'Chip layar  : mode charger ON (register 0x8B=1)' in st, st)
+        with open(e.cfg, 'a') as f:
+            f.write('CASMS=50\n')
+        e.cmd('reload')
+        e.wait(lambda: 'mode cas on (50 ms)' in e.logtxt(), 3, 'reload log')
+        e.down(0, 600, 600); psleep(0.04); e.up(0)              # 40 ms: under the new 50 ms
+        time.sleep(0.15)
+        n = len(decode(e.lines())[0])
+        check('cas 50ms: 40ms phantom removed', n == 0, str(n))
+        with open(e.cfg, 'a') as f:
+            f.write('CAS=0\n')
+        e.cmd('reload')
+        e.wait(lambda: 'Mode cas dimatikan lewat pengaturan' in e.logtxt(), 3, 'cas off log')
+        e.down(0, 600, 900); psleep(0.02); e.up(0)
+        time.sleep(0.15)
+        n = len(decode(e.lines())[0])
+        check('cas off by reload: 20ms tap passes', n == 1, str(n))
+    finally:
+        e.stop()
+
+
+@test
+def t40_zigzag_ghost_gets_extra_check():
+    e = Env('zigzag', cfg={'GHOST': 'on', 'GHOSTMS': '20'})
+    try:
+        e.wait_grab()
+        def zig(y, ms):
+            t0 = e.down(0, 500, y)
+            n = 0
+            while (mono_us() - t0) / 1000 < ms:
+                psleep(0.005)
+                n += 1
+                e.move(0, 650 if n % 2 else 500, y + (n % 3) * 10)
+            e.up(0)
+            return t0
+        zig(500, 40)                                           # zig-zag 40 ms: lewat 20 ms tapi < 60 ms
+        time.sleep(0.15)
+        n0 = len(decode(e.lines())[0])
+        check('zig-zag 40ms ghost removed (extra check up to 3x)', n0 == 0, str(n0))
+        t_down = e.down(0, 300, 1000); psleep(0.04); e.up(0)   # tap diam 40 ms: asli
+        time.sleep(0.15)
+        cs, _ = decode(e.lines())
+        check('still 40ms tap kept', len(cs) == 1, str(len(cs)))
+        if cs:
+            lat = (cs[0]['t0'] - t_down) / 1000
+            check('still tap confirmed after GHOSTMS 20ms', 18 <= lat <= 32, '%.1f ms' % lat)
+        t_down = zig(1500, 110)                                # zig-zag lama: akhirnya ditampilkan
+        time.sleep(0.25)
+        cs, _ = decode(e.lines())
+        check('long zig-zag finally shown', len(cs) == 2, str(len(cs)))
+        if len(cs) == 2:
+            lat = (cs[1]['t0'] - t_down) / 1000
+            check('long zig-zag shown after 3x GHOSTMS (~60ms)', 55 <= lat <= 80, '%.1f ms' % lat)
+        # loncatan posisi juga diredam saat filter ghost on, walau tidak dicas
+        e.down(0, 500, 1000)
+        e.drag(0, 500, 1000, 560, 1000, 120)
+        psleep(0.008); e.move(0, 900, 1600)
+        psleep(0.008); e.move(0, 565, 1000)
+        e.drag(0, 565, 1000, 600, 1000, 40)
+        e.up(0)
+        time.sleep(0.3)
+        cs, _ = decode(e.lines())
+        pts = [p for c in cs for p in c['pts']]
+        check('ghost on: spike to 900,1600 never sent', not any(x == 900 or y == 1600 for _, x, y in pts))
+    finally:
+        e.stop()
+
+
+@test
+def t41_auto_learns_from_zigzag_ghosts():
+    e = Env('autozig')
+    try:
+        e.wait_grab()
+        for i in range(6):
+            e.down(0, 300 + i * 100, 800)
+            for n in range(1, 5):
+                psleep(0.006)
+                e.move(0, 300 + i * 100 + (150 if n % 2 else 0), 800 + n * 5)
+            e.up(0)
+            psleep(0.15)
+        time.sleep(0.2)
+        check('auto: activated by zig-zag ghosts', 'AKTIF otomatis' in e.logtxt(), e.logtxt()[-600:])
+        n0 = len(decode(e.lines())[0])
+        e.down(0, 500, 2200); psleep(0.004); e.up(0)
+        time.sleep(0.15)
+        n1 = len(decode(e.lines())[0])
+        check('auto: blip filtered after activation', n1 == n0, '%d -> %d' % (n0, n1))
     finally:
         e.stop()
 

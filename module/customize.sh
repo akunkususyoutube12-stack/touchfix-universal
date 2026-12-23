@@ -3,7 +3,7 @@ OLD=/data/adb/modules/touchfix_rosemary
 PREV=/data/adb/modules/touchfix_universal
 
 ui_print " "
-ui_print "  TouchFix Universal v2.1"
+ui_print "  TouchFix Universal v2.2"
 ui_print "  sambung sentuhan putus + filter ghost touch"
 ui_print " "
 
@@ -35,6 +35,8 @@ if [ -f "$PREV/config.txt" ]; then
   sed -i 's/^BRIDGE=.*/BRIDGE=1/' "$MODPATH/config.txt"
   grep -q '^GHOSTMS=' "$MODPATH/config.txt" || echo 'GHOSTMS=12' >> "$MODPATH/config.txt"
   grep -q '^FLICK=' "$MODPATH/config.txt" || echo 'FLICK=1' >> "$MODPATH/config.txt"
+  grep -q '^CAS=' "$MODPATH/config.txt" || echo 'CAS=1' >> "$MODPATH/config.txt"
+  grep -q '^CASMS=' "$MODPATH/config.txt" || echo 'CASMS=30' >> "$MODPATH/config.txt"
   ui_print "- Pengaturan lama dipertahankan (status dinyalakan lagi)"
 fi
 set_perm "$MODPATH/config.txt" 0 0 0644

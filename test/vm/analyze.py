@@ -9,13 +9,15 @@ Lines produced inside the VM:
 import sys
 
 lines = open(sys.argv[1], errors='replace').read().splitlines()
-marks, ups, V, F = [], [], [], []
+marks, ups, downs, V, F = [], [], [], [], []
 for l in lines:
     p = l.split()
     if len(p) >= 4 and p[0] == 'IN' and p[2] == 'mark':
         marks.append((int(p[1]), p[3]))
     elif len(p) >= 4 and p[0] == 'IN' and p[2] == 'u':
         ups.append(int(p[1]))
+    elif len(p) >= 4 and p[0] == 'IN' and p[2] == 'd':
+        downs.append(int(p[1]))
     elif p and p[0] in ('V', 'F') and len(p) == 5:
         (V if p[0] == 'V' else F).append((int(p[1]), int(p[2]), int(p[3]), int(p[4])))
     elif p and p[0] == 'V' and len(p) >= 3 and p[2] in ('OPEN', 'GONE'):
@@ -50,6 +52,11 @@ def release_ms(c):
     return (c['t1'] - u[-1]) / 1000 if u else None
 
 
+def down_ms(c):
+    d = [x for x in downs if x <= c['t0']]
+    return (c['t0'] - d[-1]) / 1000 if d else None
+
+
 # expected behaviour per scenario step (see scenario.txt)
 EXPECT = {
     'tap':          dict(n=1, leak=False, rel=(10, 45)),
@@ -58,6 +65,14 @@ EXPECT = {
     'two':          dict(n=2, leak=False),                  # finger B drops & returns in another slot: still 2
     'flick':        dict(n=1, leak=False, rel=(10, 45)),    # quick swipe released after TAP, not HOLD
     'key':          dict(n=0, leak=False, key=143),         # gesture key forwarded
+    'casplug':      dict(n=0, leak=False),                  # charger plugged in (fake power_supply)
+    'casghost':     dict(n=0, leak=False),                  # charging: 15 ms phantom removed
+    'castap':       dict(n=1, leak=False, dl=(25, 60)),     # charging: real tap shown after ~30 ms check
+    'casjump':      dict(n=0, leak=False),                  # charging: jumping phantom not taken as a swipe
+    'casswipe':     dict(n=1, leak=False, dl=(0, 25)),      # charging: smooth swipe confirmed early
+    'casspike':     dict(n=1, leak=False, xmax=800),        # charging: one-frame jump to x=900 never sent
+    'casunplug':    dict(n=0, leak=False),
+    'afterunplug':  dict(n=1, leak=False, dl=(0, 12)),      # unplugged: 15 ms tap passes at once again
     'kill9':        dict(leak=True, gone=True),             # kill -9: kernel releases the grab at once
     'afterrestart': dict(n=1, leak=False),                  # supervisor restarted the bridge
     'emergency':    dict(n=0, leak=False, gone=True),       # Vol+ & Vol- 3 s: bridge off
@@ -76,8 +91,11 @@ for i in range(len(marks) - 1):
     leak = len([e for e in F if a <= e[0] < b and e[1] in (1, 3)])
     gone = any(e[1] == -1 and e[3] == 1 for e in V if a <= e[0] < b)
     rels = [release_ms(c) for c in cs]
-    info = 'sentuhan=%d lepas=%s bocor-ke-layar-asli=%d%s%s' % (
-        len(cs), ['%.0fms' % r if r is not None else '-' for r in rels], leak,
+    dls = [down_ms(c) for c in cs]
+    xs = [e[3] for e in seg_v if e[1] == 3 and e[2] == 53]
+    info = 'sentuhan=%d muncul=%s lepas=%s x-maks=%s bocor-ke-layar-asli=%d%s%s' % (
+        len(cs), ['%.0fms' % d if d is not None else '-' for d in dls],
+        ['%.0fms' % r if r is not None else '-' for r in rels], max(xs) if xs else '-', leak,
         ' tombol=%s' % sorted({k[1] for k in keys}) if keys else '', ' virtual-hilang' if gone else '')
     exp = EXPECT.get(name)
     ok = True
@@ -89,9 +107,18 @@ for i in range(len(marks) - 1):
         if 'rel' in exp:
             lo, hi = exp['rel']
             if not rels or any(r is None or not (lo <= r <= hi) for r in rels): ok = False
+        if 'dl' in exp:
+            lo, hi = exp['dl']
+            if not dls or any(d is None or not (lo <= d <= hi) for d in dls): ok = False
+        if 'xmax' in exp and xs and max(xs) >= exp['xmax']: ok = False
     if not ok:
         bad += 1
     print('%-5s %-13s %s' % ('OK' if ok else 'GAGAL', name, info))
+
+for want in ('2 dibuang (2 saat dicas)', 'Loncatan    : 1 posisi meloncat diredam'):
+    ok = any(want in l for l in lines)
+    print('%-5s %-13s %s' % ('OK' if ok else 'GAGAL', 'statistik', want if ok else 'tidak ada: ' + want))
+    bad += 0 if ok else 1
 
 missing = [m for m in EXPECT if m not in [n for _, n in marks]]
 for m in missing:

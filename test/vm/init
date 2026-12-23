@@ -2,7 +2,10 @@
 /bin/busybox --install -s /bin
 export PATH=/bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
-mkdir -p /tmp /mod
+mkdir -p /tmp /mod /tmp/psy/usb /tmp/psy/battery
+echo USB > /tmp/psy/usb/type; echo 0 > /tmp/psy/usb/online
+echo Battery > /tmp/psy/battery/type; echo Discharging > /tmp/psy/battery/status
+export TOUCHFIX_PSY=/tmp/psy TOUCHFIX_CHGNODE=/tmp/nochip
 export TOUCHFIX_MODDIR=/mod TOUCHFIX_RUNDIR=/tmp/run TOUCHFIX_DEVCFG_OUT=/tmp/devices TOUCHFIX_DEVCFG_ROOTS=/vendor/usr
 export TOUCHFIX_DUMPSYS=/fake_dumpsys.sh FAKE_DUMP_COUNTER=/tmp/dc TOUCHFIX_RETRY_MS=1500
 printf 'BRIDGE=1\nHOLD=80\nTAP=20\nGHOST=auto\nSTUCK=0\n' > /mod/config.txt

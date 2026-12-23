@@ -44,15 +44,22 @@ TouchFix Universal - sambung sentuhan putus + filter ghost touch
                               ditahan selama jeda
   su -c 'touchfix ghost auto' filter ghost nyala sendiri kalau terdeteksi
   su -c 'touchfix ghost on'   filter ghost selalu nyala (sentuhan muncul 12 ms
-                              lebih lambat, sentuhan < 12 ms dibuang)
+                              lebih lambat, sentuhan < 12 ms dan sentuhan yang
+                              loncat-loncat dibuang)
   su -c 'touchfix ghost on 30'  filter lebih kuat: buang sentuhan < 30 ms
                               (5-60; makin besar makin kuat, tap makin lambat)
   su -c 'touchfix ghost off'  filter ghost mati
+  su -c 'touchfix cas on'     mode cas: saat HP dicas, filter ghost otomatis
+                              lebih kuat + loncatan posisi diredam (bawaan)
+  su -c 'touchfix cas 50'     kekuatan filter saat dicas (10-80 ms, bawaan 30;
+                              makin besar makin kuat, tap makin lambat muncul)
+  su -c 'touchfix cas off'    mode cas mati
   su -c 'touchfix macet 10'   sentuhan yang diam 10 detik dilepas paksa
                               (untuk ghost yang nyangkut; 0 = mati)
 
   su -c 'touchfix stat'       statistik + saran pengaturan
-  su -c 'touchfix live'       pantau langsung (tiap sambungan/ghost dicatat)
+  su -c 'touchfix live 300'   pantau 300 detik (maks 600): tiap sentuhan,
+                              sambungan, dan ghost dicatat. Lihat: touchfix log
   su -c 'touchfix log'        lihat catatan
   su -c 'touchfix cek'        cek layar sentuh & dukungan HP
   su -c 'touchfix reset'      kembalikan pengaturan bawaan
@@ -107,6 +114,27 @@ case "$cmd" in
       *) echo "Pakai: touchfix scroll on|off"; exit 1 ;;
     esac
     apply ;;
+  cas|charger)
+    v=$1
+    case "$v" in
+      on|off) ;;
+      ''|*[!0-9]*)
+        cur=$(sed -n 's/^CASMS=//p' "$CFG")
+        echo "Pakai: touchfix cas on|off   atau   touchfix cas <10-80>"
+        echo "Sekarang: mode cas $(sed -n 's/^CAS=//p' "$CFG" | sed 's/^0$/off/;s/^1$/on/'), filter ${cur:-30} ms saat dicas"
+        exit 1 ;;
+      *)
+        if [ "$v" -lt 10 ] || [ "$v" -gt 80 ]; then echo "Kekuatan filter saat dicas: 10-80 (ms)"; exit 1; fi
+        setcfg CASMS "$v"; v=on ;;
+    esac
+    if [ "$v" = on ]; then
+      setcfg CAS 1
+      cur=$(sed -n 's/^CASMS=//p' "$CFG")
+      echo "Mode cas: on (saat dicas sentuhan baru dicek ${cur:-30} ms, loncatan posisi diredam)"
+    else
+      setcfg CAS 0; echo "Mode cas: off"
+    fi
+    apply ;;
   macet|stuck)
     if ! isnum "$1" || { [ "$1" -ne 0 ] && { [ "$1" -lt 2 ] || [ "$1" -gt 3600 ]; }; }; then
       echo "Pakai: touchfix macet <0 | 2-3600 detik>"; exit 1
@@ -127,7 +155,7 @@ case "$cmd" in
   cek|probe)
     "$BIN" probe ;;
   reset)
-    for kv in HOLD=80 TAP=20 GHOST=auto GHOSTMS=12 FLICK=1 STUCK=0 DEV=; do setcfg "${kv%%=*}" "${kv#*=}"; done
+    for kv in HOLD=80 TAP=20 GHOST=auto GHOSTMS=12 FLICK=1 CAS=1 CASMS=30 STUCK=0 DEV=; do setcfg "${kv%%=*}" "${kv#*=}"; done
     echo "Pengaturan kembali ke bawaan."; apply ;;
   versi|version)
     "$BIN" version ;;

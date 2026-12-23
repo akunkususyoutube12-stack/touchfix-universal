@@ -50,7 +50,7 @@
 #include <linux/input.h>
 #include <linux/uinput.h>
 
-#define VERSION "v2.1"
+#define VERSION "v2.2"
 #define VNAME "touchfix-ts"
 #define MODID "touchfix_universal"
 
@@ -101,7 +101,7 @@ static int64_t now_us(void)
 }
 
 /* ================= jalur file ================= */
-static char P_MOD[256], P_CFG[320], P_LOG[320], P_RUN[256], P_DEVCFG[256], P_DUMPSYS[256];
+static char P_MOD[256], P_CFG[320], P_LOG[320], P_RUN[256], P_DEVCFG[256], P_DUMPSYS[256], P_PSY[256];
 
 static void path_env(char *dst, size_t n, const char *env, const char *def)
 {
@@ -139,6 +139,7 @@ static void init_paths(void)
     path_env(P_RUN, sizeof P_RUN, "TOUCHFIX_RUNDIR", "/dev/touchfix");
     path_env(P_DEVCFG, sizeof P_DEVCFG, "TOUCHFIX_DEVCFG_OUT", "/data/system/devices");
     path_env(P_DUMPSYS, sizeof P_DUMPSYS, "TOUCHFIX_DUMPSYS", "/system/bin/dumpsys");
+    path_env(P_PSY, sizeof P_PSY, "TOUCHFIX_PSY", "/sys/class/power_supply");
 }
 
 static void runpath(char *dst, size_t n, const char *name) { snprintf(dst, n, "%s/%s", P_RUN, name); }
@@ -284,6 +285,7 @@ static long kvl(const char *buf, const char *key)
 /* ================= pengaturan ================= */
 typedef struct {
     int bridge, hold, tap, ghost, stuck, gms, flick; /* ghost: 0 mati, 1 nyala, 2 otomatis; gms: lama konfirmasi */
+    int cas, casms; /* mode cas: filter lebih kuat selama charger terhubung */
     char dev[128];
 } Cfg;
 static Cfg g_cfg;
@@ -298,6 +300,8 @@ static void cfg_default(Cfg *c)
     c->stuck = 0;
     c->gms = 12;
     c->flick = 1;
+    c->cas = 1;
+    c->casms = 30;
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -331,6 +335,8 @@ static void cfg_load(Cfg *c)
             c->ghost = (!strcmp(v, "on") || !strcmp(v, "1")) ? 1 : (!strcmp(v, "off") || !strcmp(v, "0")) ? 0 : 2;
         else if (!strcmp(k, "GHOSTMS")) c->gms = clampi(atoi(v), 5, 60);
         else if (!strcmp(k, "FLICK")) c->flick = (!strcmp(v, "off") || !strcmp(v, "0")) ? 0 : 1;
+        else if (!strcmp(k, "CAS")) c->cas = (!strcmp(v, "off") || !strcmp(v, "0")) ? 0 : 1;
+        else if (!strcmp(k, "CASMS")) c->casms = clampi(atoi(v), 10, 80);
         else if (!strcmp(k, "STUCK")) {
             int s = atoi(v);
             c->stuck = s <= 0 ? 0 : clampi(s, 2, 3600);
@@ -923,6 +929,7 @@ enum { V_OK, V_NOTFOUND, V_BAD, V_MISMATCH };
 #define BLIP_US 12000     /* sentuhan < 12 ms tanpa gerak = calon ghost */
 #define NEAR_US 300000
 #define FLICK_US 300000   /* usapan cepat: sentuhan <= 300 ms ... */
+#define SPIKE_US 25000    /* mode cas: loncatan posisi ditahan paling lama 25 ms */
 
 typedef struct {
     int tid, ptid;
@@ -932,14 +939,16 @@ typedef struct {
 
 typedef struct {
     int st, tid, src, lastsrc, islong, flick;
+    int cas, spk, spx, spy, nf, ext; /* dibuat saat dicas, loncatan ditahan (posisinya), frame gerak,
+                                      * masa konfirmasi sudah diperpanjang */
     int v[NAX]; /* cermin nilai yang sudah dikirim untuk slot ini */
-    int64_t tdown, tpend, dl, tlast, tchg;
-    double vx, vy, travel; /* kecepatan dalam unit/ms */
+    int64_t tdown, tpend, dl, tlast, tchg, sdl;
+    double vx, vy, travel, maxstep; /* kecepatan dalam unit/ms */
     int lx, ly, sx, sy;
 } OutS;
 
 typedef struct {
-    long total, stitch, stitch_tap, g[8], near, n[3], gseen, gdrop, stuck, evict, dropped, guard, flick;
+    long total, stitch, stitch_tap, g[8], near, n[3], gseen, gdrop, stuck, evict, dropped, guard, flick, casg, spike;
 } Stats;
 
 static const char *GAPLBL[8] = {"0-10", "10-20", "20-40", "40-60", "60-80", "80-120", "120-200", ">200"};
@@ -957,6 +966,9 @@ static const int g_toolcodes[5] = {BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL
                                    BTN_TOOL_QUINTTAP};
 static int g_tid;
 static double g_base, g_cap, g_travel_long, g_blip_move, g_confirm_move, g_near_r, g_flick_disp, g_flick_v;
+static double g_jump, g_spike_r;
+static int g_chg, g_cas_was; /* g_chg: charger terhubung; g_cas_was: mode cas sedang aktif */
+static int64_t g_chg_off_since;
 static int g_xmin, g_xmax, g_ymin, g_ymax;
 static struct kev g_ob[1024];
 static int g_on, g_vslot;
@@ -990,6 +1002,15 @@ static struct {
 } g_dump;
 
 static int ghost_on(void) { return g_cfg.ghost == 1 || (g_cfg.ghost == 2 && g_ghost_auto_on); }
+static int cas_active(void) { return g_cfg.cas && g_chg; }
+
+/* lama konfirmasi sentuhan baru (ms), 0 = langsung tampil */
+static int confirm_ms(void)
+{
+    int ms = ghost_on() ? g_cfg.gms : 0;
+    if (cas_active() && g_cfg.casms > ms) ms = g_cfg.casms;
+    return ms;
+}
 
 static void state_write(void)
 {
@@ -999,11 +1020,11 @@ static void state_write(void)
     int n = snprintf(b, sizeof b,
                      "pid=%d\nphase=%s\nstatus=%s\ndev=%s\ndevname=%s\nslots=%d\nres=%dx%d\nvdev=%s\nvid=%d\n"
                      "verify=%s\nlive=%s\nghost_auto=%d\nhold=%d\ntap=%d\nghost=%d\ngms=%d\nstuck=%d\nflick=%d\nsince=%ld\n"
-                     "idc=%s\nkl=%s\n",
+                     "idc=%s\nkl=%s\ncas=%d\ncasms=%d\nchg=%d\n",
                      (int)getpid(), ph, g_status, g_ts.path, g_ts.name, g_ns, g_xmax - g_xmin + 1,
                      g_ymax - g_ymin + 1, g_vpath, g_vid, g_verify_txt, lv, g_ghost_auto_on, g_cfg.hold, g_cfg.tap,
                      g_cfg.ghost, g_cfg.gms, g_cfg.stuck, g_cfg.flick, g_since, g_idc_src[0] ? g_idc_src : "-",
-                     g_kl_src[0] ? g_kl_src : "-");
+                     g_kl_src[0] ? g_kl_src : "-", g_cfg.cas, g_cfg.casms, g_chg);
     runpath(p, sizeof p, "state");
     if (n > 0) write_atomic(p, b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1));
 }
@@ -1020,6 +1041,7 @@ static void stat_load(void)
     g_st.gseen = kvl(b, "gseen"); g_st.gdrop = kvl(b, "gdrop"); g_st.stuck = kvl(b, "stuck");
     g_st.evict = kvl(b, "evict"); g_st.dropped = kvl(b, "dropped"); g_st.guard = kvl(b, "guard");
     g_st.flick = kvl(b, "flick");
+    g_st.casg = kvl(b, "casg"); g_st.spike = kvl(b, "spike");
     long s = kvl(b, "since");
     if (s) g_since = s;
 }
@@ -1030,10 +1052,11 @@ static void stat_write(int64_t t)
     int n = snprintf(b, sizeof b,
                      "since=%ld\ntotal=%ld\nstitch=%ld\nstitch_tap=%ld\ng0=%ld\ng1=%ld\ng2=%ld\ng3=%ld\ng4=%ld\n"
                      "g5=%ld\ng6=%ld\ng7=%ld\nnear=%ld\nn0=%ld\nn1=%ld\nn2=%ld\ngseen=%ld\ngdrop=%ld\nstuck=%ld\n"
-                     "evict=%ld\ndropped=%ld\nguard=%ld\nhold=%d\nflick=%ld\n",
+                     "evict=%ld\ndropped=%ld\nguard=%ld\nhold=%d\nflick=%ld\ncasg=%ld\nspike=%ld\n",
                      g_since, g_st.total, g_st.stitch, g_st.stitch_tap, g_st.g[0], g_st.g[1], g_st.g[2], g_st.g[3],
                      g_st.g[4], g_st.g[5], g_st.g[6], g_st.g[7], g_st.near, g_st.n[0], g_st.n[1], g_st.n[2],
-                     g_st.gseen, g_st.gdrop, g_st.stuck, g_st.evict, g_st.dropped, g_st.guard, g_cfg.hold, g_st.flick);
+                     g_st.gseen, g_st.gdrop, g_st.stuck, g_st.evict, g_st.dropped, g_st.guard, g_cfg.hold, g_st.flick,
+                     g_st.casg, g_st.spike);
     runpath(p, sizeof p, "stat");
     if (n > 0) write_atomic(p, b, (size_t)n);
     g_st_dirty = 0;
@@ -1142,6 +1165,8 @@ static void out_down(int o, int s, int64_t t)
     c->vx = c->vy = 0;
     c->travel = 0;
     c->tchg = t;
+    c->nf = 0;
+    c->spk = 0;
     g_st.total++;
     g_st_dirty = 1;
 }
@@ -1185,8 +1210,11 @@ static void sync_buttons(void)
 static void arm_timer(void)
 {
     int64_t m = 0;
-    for (int o = 0; o < g_ns; o++)
-        if ((g_out[o].st == OP || g_out[o].st == OT) && (m == 0 || g_out[o].dl < m)) m = g_out[o].dl;
+    for (int o = 0; o < g_ns; o++) {
+        const OutS *c = &g_out[o];
+        int64_t d = (c->st == OP || c->st == OT) ? c->dl : (c->st == OA && c->spk) ? c->sdl : 0;
+        if (d > 0 && (m == 0 || d < m)) m = d;
+    }
     struct itimerspec its;
     memset(&its, 0, sizeof its);
     if (m > 0) {
@@ -1242,6 +1270,56 @@ static int is_flick(const OutS *c, int64_t t, int64_t dur)
     double decay = 1.0 - still / 100.0;
     if (decay <= 0) return 0;
     return hypot(c->vx, c->vy) * decay >= g_flick_v;
+}
+
+/* filter ketat: filter ghost sedang aktif atau HP sedang dicas */
+static int strict(void) { return ghost_on() || cas_active(); }
+
+/* gerak bolak-balik (zig-zag) di awal sentuhan: ciri ghost, jari asli tidak bergerak begitu */
+static int zigzag(const OutS *c)
+{
+    return c->travel >= g_confirm_move && hypot(c->lx - c->sx, c->ly - c->sy) < 0.5 * c->travel;
+}
+
+/* Masa konfirmasi sentuhan baru habis: tampilkan sekarang? Sentuhan yang zig-zag diberi waktu
+ * tambahan sekali (2x lama konfirmasi). Kalau sudah hilang sebelum itu, dibuang sebagai ghost. */
+static int confirm_due(OutS *c, int64_t t)
+{
+    if (!c->ext && zigzag(c)) {
+        c->ext = 1;
+        c->dl = t + 2 * (c->dl - c->tdown);
+        return 0;
+    }
+    return 1;
+}
+
+/* Derau (charger, layar pengganti) bisa membuat posisi jari meloncat jauh sesaat. Posisi yang tiba-tiba
+ * jauh dari posisi terakhir DAN dari posisi perkiraan (kecepatan gerak) ditahan satu frame.
+ * Kalau frame berikutnya kembali ke dekat posisi lama, loncatan itu dibuang. Kalau jari memang
+ * pindah ke sana, posisinya dikirim di frame berikutnya atau paling lambat SPIKE_US.
+ * 1 = frame ini ditahan, jangan dikirim. */
+static int spike_hold(OutS *c, int nx, int ny, int64_t t)
+{
+    if (c->spk) {
+        c->spk = 0;
+        if (hypot(nx - c->lx, ny - c->ly) <= g_spike_r && hypot(nx - c->spx, ny - c->spy) > g_spike_r) {
+            g_st.spike++;
+            g_st_dirty = 1;
+            vlog("loncatan ke %d,%d dibuang (jari tetap di %d,%d)", c->spx, c->spy, nx, ny);
+        }
+        return 0;
+    }
+    if (!strict() || c->nf < 3) return 0;
+    double dt = (double)(t - c->tlast) / 1000.0;
+    if (dt > 30) dt = 30;
+    if (dt < 0) dt = 0;
+    double px = c->lx + c->vx * dt, py = c->ly + c->vy * dt;
+    if (hypot(nx - c->lx, ny - c->ly) <= g_spike_r || hypot(nx - px, ny - py) <= g_spike_r) return 0;
+    c->spk = 1;
+    c->spx = nx;
+    c->spy = ny;
+    c->sdl = t + SPIKE_US;
+    return 1;
 }
 
 static void blip_seen(int64_t t, const OutS *c, int64_t dur)
@@ -1337,21 +1415,27 @@ static void frame_run(int64_t t)
         g_map[s] = -1;
         if (o < 0) continue;
         OutS *c = &g_out[o];
-        if (c->st == OT && t >= c->dl && !(started >> s & 1))
+        if (c->st == OT && t >= c->dl && !(started >> s & 1) && confirm_due(c, t))
             out_down(o, s, t); /* masa konfirmasi sudah lewat (timer belum sempat jalan): sentuhan asli */
         if (c->st == OT) { /* belum pernah ditampilkan: ghost dibuang */
             g_st.gseen++;
             g_st.gdrop++;
+            if (c->cas) g_st.casg++;
             g_st_dirty = 1;
-            vlog("ghost dibuang: %lld ms di %d,%d", (long long)((t - c->tdown) / 1000), c->sx, c->sy);
+            vlog("ghost dibuang%s: %lld ms di %d,%d%s", c->cas ? " (dicas)" : "", (long long)((t - c->tdown) / 1000),
+                 c->sx, c->sy, zigzag(c) ? ", zig-zag" : c->maxstep > g_jump ? ", meloncat" : "");
             c->st = OF;
             c->src = -1;
             continue;
         }
         if (c->st != OA) { c->src = -1; continue; }
+        c->spk = 0; /* loncatan yang masih ditahan tidak dikirim */
         int64_t dur = t - c->tdown;
+        vlog("sentuhan %lld ms: %d,%d -> %d,%d, gerak %d px%s", (long long)(dur / 1000), c->sx, c->sy, c->lx, c->ly,
+             (int)c->travel, c->cas ? " (dicas)" : "");
         int lng = dur >= LONG_US || c->travel >= g_travel_long;
         if (!lng && dur < BLIP_US && c->travel < g_blip_move) blip_seen(t, c, dur);
+        else if (dur < LONG_US && zigzag(c)) blip_seen(t, c, dur); /* singkat dan bolak-balik: ghost */
         int hold = lng ? g_cfg.hold : g_cfg.tap;
         c->flick = 0;
         if (lng && g_cfg.flick && is_flick(c, t, dur)) {
@@ -1410,6 +1494,8 @@ static void frame_run(int64_t t)
             c->src = s;
             c->lastsrc = s;
             c->flick = 0;
+            c->spk = 0;
+            c->nf = 0;
             g_map[s] = o;
             if (c->islong) g_st.stitch++;
             else g_st.stitch_tap++;
@@ -1437,10 +1523,16 @@ static void frame_run(int64_t t)
             c->tlast = c->tchg = t;
             c->islong = 0;
             c->flick = 0;
+            c->spk = 0;
+            c->nf = 0;
+            c->maxstep = 0;
+            c->ext = 0;
+            c->cas = cas_active();
             g_map[s] = o;
-            if (ghost_on()) {
+            int cms = confirm_ms();
+            if (cms > 0) {
                 c->st = OT;
-                c->dl = t + g_cfg.gms * 1000LL;
+                c->dl = t + cms * 1000LL;
             } else {
                 out_down(o, s, t);
             }
@@ -1455,11 +1547,21 @@ static void frame_run(int64_t t)
         OutS *c = &g_out[o];
         c->tchg = t;
         if (c->st == OT) {
-            if (hypot(g_in[s].v[IX] - c->sx, g_in[s].v[IY] - c->sy) >= g_confirm_move) out_down(o, s, t);
+            int nx = g_in[s].v[IX], ny = g_in[s].v[IY];
+            double step = hypot(nx - c->lx, ny - c->ly), net = hypot(nx - c->sx, ny - c->sy);
+            c->travel += step;
+            if (step > c->maxstep) c->maxstep = step;
+            c->lx = nx;
+            c->ly = ny;
+            /* Bergerak = jari asli, langsung ditampilkan, asalkan geraknya wajar: searah dan tanpa
+             * loncatan. Ghost (derau charger, layar pengganti) sering melompat-lompat. */
+            if (net >= g_confirm_move && net >= 0.7 * c->travel && c->maxstep <= g_jump) out_down(o, s, t);
         } else if (c->st == OA) {
             int nx = g_in[s].v[IX], ny = g_in[s].v[IY];
+            if (spike_hold(c, nx, ny, t)) continue;
             out_axes(o, g_in[s].v);
             if (nx != c->lx || ny != c->ly) kin(c, nx, ny, t);
+            if (c->nf < 1000) c->nf++;
         }
     }
 
@@ -1889,14 +1991,95 @@ static void on_timer(int64_t t)
             if (c->islong && !c->flick) recent_add(c);
             out_release(o);
         } else if (c->st == OT && c->dl <= t) {
-            if (c->src >= 0 && g_in[c->src].tid >= 0 && g_map[c->src] == o) out_down(o, c->src, t);
-            else { c->st = OF; c->src = -1; }
+            if (c->src >= 0 && g_in[c->src].tid >= 0 && g_map[c->src] == o) {
+                if (confirm_due(c, t)) out_down(o, c->src, t);
+            } else {
+                c->st = OF;
+                c->src = -1;
+            }
+        } else if (c->st == OA && c->spk && c->sdl <= t) {
+            c->spk = 0; /* tidak ada frame lanjutan: jari memang pindah, kirim posisinya */
+            if (c->src >= 0 && g_in[c->src].tid >= 0 && g_map[c->src] == o) {
+                out_axes(o, g_in[c->src].v);
+                kin(c, g_in[c->src].v[IX], g_in[c->src].v[IY], t);
+            }
         }
     }
     sync_buttons();
     ob_flush();
     arm_timer();
     vlog_flush();
+}
+
+/* ---------- deteksi charger ---------- */
+static char g_psy[8][540];
+static int g_npsy;
+static int64_t g_psy_scan;
+
+static int psy_external(const char *type)
+{
+    static const char *T[] = {"Mains", "USB", "Wireless", "UPS", "Dock"};
+    for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++)
+        if (!strncmp(type, T[i], strlen(T[i]))) return 1;
+    return 0;
+}
+
+static void psy_scan(void)
+{
+    g_npsy = 0;
+    DIR *d = opendir(P_PSY);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && g_npsy < 8) {
+        if (e->d_name[0] == '.') continue;
+        char p[540], b[64];
+        snprintf(p, sizeof p, "%s/%s/type", P_PSY, e->d_name);
+        if (read_file(p, b, sizeof b) <= 0 || !psy_external(trim(b))) continue;
+        snprintf(g_psy[g_npsy], sizeof g_psy[0], "%s/%s/online", P_PSY, e->d_name);
+        if (access(g_psy[g_npsy], R_OK) == 0) g_npsy++;
+    }
+    closedir(d);
+}
+
+/* charger/USB/wireless terhubung? Sama seperti Android: power_supply bertipe Mains/USB/Wireless
+ * yang "online". Kalau tidak ada sama sekali, pakai status baterai. */
+static int psy_plugged(int64_t t)
+{
+    char b[32], p[300];
+    if (!g_psy_scan || t - g_psy_scan > 60000000) {
+        psy_scan();
+        g_psy_scan = t;
+    }
+    for (int i = 0; i < g_npsy; i++)
+        if (read_file(g_psy[i], b, sizeof b) > 0 && atoi(b) > 0) return 1;
+    if (g_npsy) return 0;
+    snprintf(p, sizeof p, "%s/battery/status", P_PSY);
+    return read_file(p, b, sizeof b) > 0 && (!strncmp(b, "Charging", 8) || !strncmp(b, "Full", 4));
+}
+
+static void cas_poll(int64_t t)
+{
+    int prev = g_chg;
+    if (psy_plugged(t)) {
+        g_chg = 1;
+        g_chg_off_since = 0;
+    } else if (g_chg) { /* dicabut: tunggu 2 kali cek (sekitar 2 detik) supaya tidak bolak-balik */
+        if (!g_chg_off_since) g_chg_off_since = t;
+        else if (t - g_chg_off_since >= 1900000) {
+            g_chg = 0;
+            g_chg_off_since = 0;
+        }
+    }
+    int act = cas_active(), changed = g_chg != prev;
+    if (act != g_cas_was) {
+        g_cas_was = act;
+        changed = 1;
+        if (act) logm("Charger terhubung -> mode cas AKTIF (sentuhan baru dicek %d ms, loncatan posisi diredam)",
+                      confirm_ms());
+        else if (g_chg) logm("Mode cas dimatikan lewat pengaturan");
+        else logm("Charger dilepas -> mode cas selesai, kembali normal");
+    }
+    if (changed) state_write();
 }
 
 static void on_tick(int64_t t)
@@ -1932,6 +2115,8 @@ static void on_tick(int64_t t)
             }
         }
     }
+    static unsigned ticks;
+    if (++ticks % 2 == 0) cas_poll(t); /* status charger dicek tiap 1 detik */
     if (g_phase == PH_RUN && !g_dropping) {
         for (int o = 0; o < g_ns; o++) {
             OutS *c = &g_out[o];
@@ -1987,13 +2172,15 @@ static void on_signal(void)
                 g_quit = 1;
             } else {
                 apply_cfg(&c);
-                logm("Pengaturan dimuat ulang: jeda %d ms, tap %d ms, ghost %s (%d ms), macet %s, scroll cepat %s",
-                     c.hold, c.tap, ghost_name(c.ghost), c.gms, c.stuck ? "on" : "off", c.flick ? "on" : "off");
+                logm("Pengaturan dimuat ulang: jeda %d ms, tap %d ms, ghost %s (%d ms), macet %s, scroll cepat %s, "
+                     "mode cas %s (%d ms)", c.hold, c.tap, ghost_name(c.ghost), c.gms, c.stuck ? "on" : "off",
+                     c.flick ? "on" : "off", c.cas ? "on" : "off", c.casms);
                 state_write();
             }
         } else if (si.ssi_signo == SIGUSR2) {
+            int was = verbose();
             g_verbose_until = now_us() + 120000000;
-            logm("Mode pantau 120 detik (sambung/ghost dicatat satu per satu)");
+            if (!was) logm("Mode pantau: tiap sentuhan, sambungan, dan ghost dicatat satu per satu");
         }
     }
 }
@@ -2064,6 +2251,8 @@ static int bridge_main(int hbfd)
     g_near_r = 0.12 * ref;
     g_flick_disp = 0.12 * ref;
     g_flick_v = 0.0003 * ref; /* unit/ms: 0,32 px/ms di layar 1080 */
+    g_jump = 0.12 * ref;      /* gerak > 12% per frame di awal sentuhan = loncatan, bukan geser jari */
+    g_spike_r = 0.08 * ref;   /* posisi meloncat > 8% dalam satu frame lalu kembali = derau */
     for (int a = 0; a < NAX; a++) g_hasax[a] = tbit(g_ts.abs, AXF + a);
     g_has_btn_touch = 1;
     if (tbit(g_ts.key, BTN_TOOL_DOUBLETAP)) g_toolmode = 2;
@@ -2094,8 +2283,9 @@ static int bridge_main(int hbfd)
     }
     logm("Layar asli: %s (%s) %d jari, %dx%d | virtual: %s (%s) | IDC: %s", g_ts.name, g_ts.path, g_ns,
          g_xmax - g_xmin + 1, g_ymax - g_ymin + 1, VNAME, g_vpath, g_idc_src[0] ? g_idc_src : "bawaan");
-    logm("Pengaturan: jeda %d ms, tap %d ms, ghost %s (%d ms), macet %s, scroll cepat %s", g_cfg.hold, g_cfg.tap,
-         ghost_name(g_cfg.ghost), g_cfg.gms, g_cfg.stuck ? "on" : "off", g_cfg.flick ? "on" : "off");
+    logm("Pengaturan: jeda %d ms, tap %d ms, ghost %s (%d ms), macet %s, scroll cepat %s, mode cas %s (%d ms)",
+         g_cfg.hold, g_cfg.tap, ghost_name(g_cfg.ghost), g_cfg.gms, g_cfg.stuck ? "on" : "off",
+         g_cfg.flick ? "on" : "off", g_cfg.cas ? "on" : "off", g_cfg.casms);
 
     g_ep = epoll_create1(EPOLL_CLOEXEC);
     g_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -2548,9 +2738,13 @@ static int cmd_live(int sec)
     kill(sp, SIGUSR2);
     printf("Pantau %d detik (Ctrl+C untuk berhenti). Geser/tahan layar seperti biasa...\n", sec);
     fflush(stdout);
-    int64_t end = now_us() + (int64_t)sec * 1000000;
+    int64_t end = now_us() + (int64_t)sec * 1000000, renew = now_us() + 60000000;
     char buf[4096];
     while (now_us() < end) {
+        if (now_us() >= renew) { /* mode pantau di bridge berlaku 120 detik: perpanjang */
+            kill(sp, SIGUSR2);
+            renew += 60000000;
+        }
         if (fd >= 0) {
             ssize_t r;
             while ((r = read(fd, buf, sizeof buf)) > 0) fwrite(buf, 1, (size_t)r, stdout);
@@ -2571,7 +2765,11 @@ static void print_stat_lines(const char *s, int detail)
     if (total > 0) printf("  = %.1f%% sentuhan", 100.0 * (double)(st + stt) / (double)total);
     printf("\n");
     printf("Putus>jeda  : %ld (terlalu lama, tidak tersambung)\n", near);
-    printf("Ghost       : %ld terdeteksi, %ld dibuang\n", gseen, gdrop);
+    long casg = kvl(s, "casg"), spike = kvl(s, "spike");
+    printf("Ghost       : %ld terdeteksi, %ld dibuang", gseen, gdrop);
+    if (casg) printf(" (%ld saat dicas)", casg);
+    printf("\n");
+    if (spike || detail) printf("Loncatan    : %ld posisi meloncat diredam\n", spike);
     if (stuck) printf("Nyangkut    : %ld dilepas paksa\n", stuck);
     if (!detail) return;
     printf("Scroll cepat: %ld usapan dilepas tanpa jeda\n", kvl(s, "flick"));
@@ -2618,6 +2816,51 @@ static int cmd_stat(void)
     return 0;
 }
 
+/* Mode charger chip FocalTech (fts_charger_mode): kernel menyalakannya sendiri saat dicas.
+ * Hanya DIBACA untuk info di status, tidak pernah diubah. */
+static int chip_charger(const char *st, char *out, size_t n)
+{
+    char node[600] = "", b[256], dv[128];
+    const char *e = getenv("TOUCHFIX_CHGNODE");
+    if (e) {
+        snprintf(node, sizeof node, "%s", e);
+    } else {
+        kv(st, "dev", dv, sizeof dv);
+        const char *ev = strrchr(dv, '/');
+        if (ev) {
+            snprintf(node, sizeof node, "/sys/class/input/%s/device/device/fts_charger_mode", ev + 1);
+            if (access(node, R_OK)) node[0] = 0;
+        }
+        DIR *d = node[0] ? NULL : opendir("/sys/bus/i2c/devices");
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d))) {
+                if (de->d_name[0] == '.') continue;
+                snprintf(node, sizeof node, "/sys/bus/i2c/devices/%s/fts_charger_mode", de->d_name);
+                if (!access(node, R_OK)) break;
+                node[0] = 0;
+            }
+            closedir(d);
+        }
+    }
+    if (!node[0] || read_file(node, b, sizeof b) <= 0) return 0;
+    int reg = -1, on;
+    const char *r = strstr(b, "0x8B)");
+    if (r) {
+        r += 5;
+        while (*r == ':' || *r == '=' || *r == ' ') r++;
+        if (isdigit((unsigned char)*r)) reg = atoi(r);
+    }
+    if (reg >= 0) on = reg != 0;
+    else if (strstr(b, "Mode:On")) on = 1;
+    else if (strstr(b, "Mode:Off")) on = 0;
+    else if (b[0] == '0' || b[0] == '1') on = b[0] == '1';
+    else return 0;
+    if (reg >= 0) snprintf(out, n, "%s (register 0x8B=%d)", on ? "ON" : "off", reg);
+    else snprintf(out, n, "%s", on ? "ON" : "off");
+    return 1;
+}
+
 static int cmd_status(void)
 {
     Cfg c;
@@ -2660,6 +2903,13 @@ static int cmd_status(void)
     printf("Pengaturan  : jeda %d ms | tap %d ms | ghost %s (%d ms)\n", c.hold, c.tap, ghost_name(c.ghost), c.gms);
     printf("              scroll cepat %s | macet %s\n", c.flick ? "on" : "off", c.stuck ? "on" : "off");
     if (c.stuck) printf("              lepas paksa setelah %d detik diam\n", c.stuck);
+    printf("Mode cas    : %s", c.cas ? "on" : "off");
+    if (c.cas) printf(", filter %d ms saat dicas", c.casms);
+    if (sp && st[0] && !strcmp(phase, "run"))
+        printf(" | %s", kvl(st, "chg") ? (c.cas ? "SEDANG DICAS -> aktif" : "sedang dicas") : "tidak dicas");
+    printf("\n");
+    char chip[64];
+    if (chip_charger(st, chip, sizeof chip)) printf("Chip layar  : mode charger %s\n", chip);
     if (sta[0]) {
         printf("------------------------------------------\n");
         print_stat_lines(sta, 0);

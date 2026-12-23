@@ -1,6 +1,6 @@
 id=touchfix_universal
 name=TouchFix Universal (anti putus & ghost touch)
-version=v2.1
-versionCode=21
+version=v2.2
+versionCode=22
 author=Drz
-description=Sambung sentuhan yang putus sesaat + saring ghost touch, scroll tetap lancar, berlaku di semua aplikasi. Darurat: tahan Vol+ & Vol- 3 detik = mati. Atur di Termux: su -c touchfix
+description=Sambung sentuhan yang putus sesaat + saring ghost touch (otomatis lebih kuat saat dicas), scroll tetap lancar, berlaku di semua aplikasi. Darurat: tahan Vol+ & Vol- 3 detik = mati. Atur di Termux: su -c touchfix

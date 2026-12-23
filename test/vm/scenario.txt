@@ -43,6 +43,54 @@ mark key
 k 143 1
 k 143 0
 w 300
+mark casplug
+x echo 1 > /tmp/psy/usb/online
+w 1500
+mark casghost
+d 0 300 300
+w 15
+u 0
+w 300
+mark castap
+d 0 300 600
+w 80
+u 0
+w 300
+mark casjump
+d 0 500 500
+w 4
+m 0 650 520
+w 4
+m 0 480 700
+w 4
+m 0 640 650
+w 4
+u 0
+w 300
+mark casswipe
+d 0 300 1000
+g 0 300 1000 300 1300 40
+w 40
+u 0
+w 300
+mark casspike
+d 0 500 1200
+g 0 500 1200 560 1200 160
+w 8
+m 0 900 1600
+w 8
+m 0 565 1200
+g 0 565 1200 600 1200 80
+u 0
+w 300
+mark casunplug
+x echo 0 > /tmp/psy/usb/online
+w 4500
+mark afterunplug
+d 0 300 300
+w 15
+u 0
+w 300
 mark kill9
 d 0 700 700
 w 100
