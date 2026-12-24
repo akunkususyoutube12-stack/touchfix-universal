@@ -105,16 +105,21 @@ d 0 400 400
 w 60
 u 0
 w 300
-mark emergency
+mark volkeys
+d 0 600 600
 v 115 1
 v 114 1
-w 3600
+w 4000
 v 115 0
 v 114 0
-w 2000
-mark afteremerg
+w 200
+u 0
+w 500
+mark aftervol
 d 0 100 100
 w 60
 u 0
+w 300
+x /tfbridge status > /tmp/statusvol.txt 2>&1
 w 300
 mark end

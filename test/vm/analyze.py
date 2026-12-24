@@ -75,8 +75,8 @@ EXPECT = {
     'afterunplug':  dict(n=1, leak=False, dl=(0, 12)),      # unplugged: 15 ms tap passes at once again
     'kill9':        dict(leak=True, gone=True),             # kill -9: kernel releases the grab at once
     'afterrestart': dict(n=1, leak=False),                  # supervisor restarted the bridge
-    'emergency':    dict(n=0, leak=False, gone=True),       # Vol+ & Vol- 3 s: bridge off
-    'afteremerg':   dict(n=0, leak=True),                   # touches go to the real screen again
+    'volkeys':      dict(n=1, leak=False, gone=False),      # Vol+ & Vol- held 4 s with a finger down: nothing happens
+    'aftervol':     dict(n=1, leak=False, gone=False),      # touches still go through the virtual screen
 }
 
 marks.append((1 << 62, 'END'))
@@ -102,7 +102,7 @@ for i in range(len(marks) - 1):
     if exp:
         if 'n' in exp and len(cs) != exp['n']: ok = False
         if 'leak' in exp and (leak > 0) != exp['leak']: ok = False
-        if exp.get('gone') and not gone: ok = False
+        if 'gone' in exp and gone != exp['gone']: ok = False
         if 'key' in exp and exp['key'] not in {k[1] for k in keys}: ok = False
         if 'rel' in exp:
             lo, hi = exp['rel']
@@ -119,6 +119,18 @@ for want in ('2 dibuang (2 saat dicas)', 'Loncatan    : 1 posisi meloncat direda
     ok = any(want in l for l in lines)
     print('%-5s %-13s %s' % ('OK' if ok else 'GAGAL', 'statistik', want if ok else 'tidak ada: ' + want))
     bad += 0 if ok else 1
+
+# status dibaca di dalam skenario (langkah x setelah aftervol), saat layar palsu masih ada
+blk, on = [], False
+for l in lines:
+    if l.startswith('=== '):
+        on = l.startswith('=== FILE statusvol')
+    elif on:
+        blk.append(l)
+ok = any(l.startswith('Status') and 'AKTIF' in l for l in blk) and not any('arurat' in l for l in blk)
+print('%-5s %-13s %s' % ('OK' if ok else 'GAGAL', 'status',
+                         'masih AKTIF setelah Vol+ & Vol- ditahan' if ok else 'tidak AKTIF: ' + ' | '.join(blk[:3])))
+bad += 0 if ok else 1
 
 missing = [m for m in EXPECT if m not in [n for _, n in marks]]
 for m in missing:

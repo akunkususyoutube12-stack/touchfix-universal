@@ -460,40 +460,36 @@ def t10_ghost_auto_activates():
 
 
 @test
-def t11_emergency_combo():
-    e = Env('emerg')
-    try:
-        e.wait_grab()
-        e.down(0, 500, 500)  # finger on screen during emergency
-        e.key(KEY_VOLUMEUP, 1)
-        e.key(KEY_VOLUMEDOWN, 1)
-        e.wait(lambda: 'DESTROY' in e.lines(), 5, 'DESTROY')
-        e.key(KEY_VOLUMEUP, 0)
-        e.key(KEY_VOLUMEDOWN, 0)
-        e.p.wait(5)
-        L = e.lines()
-        check('emergency: device destroyed & ungrabbed', 'GRAB 0' in L and 'DESTROY' in L)
-        cs, _ = decode(L)
-        check('emergency: active touch released before destroy', all(c['t1'] for c in cs), str(cs)[:200])
-        check('emergency: BRIDGE=0 saved', e.cfgval('BRIDGE') == '0', str(e.cfgval('BRIDGE')))
-        check('emergency: supervisor exited', e.p.returncode is not None)
-        check('emergency: status says MATI', 'MATI' in e.cmd('status'))
-        out = e.cmd('start', '-f')
-        check('start refuses while BRIDGE=0', 'dimatikan' in out, out)
-    finally:
-        e.stop()
-
-
-@test
-def t12_short_volume_press_ignored():
+def t11_volume_keys_do_not_stop_touchfix():
+    # v2.3: tombol darurat dihapus. Vol+ & Vol- yang ditahan lama tidak boleh mematikan TouchFix.
     e = Env('vol')
     try:
         e.wait_grab()
-        e.key(KEY_VOLUMEUP, 1); e.key(KEY_VOLUMEDOWN, 1)
-        time.sleep(1.5)
-        e.key(KEY_VOLUMEUP, 0); e.key(KEY_VOLUMEDOWN, 0)
-        time.sleep(2.0)
-        check('1.5s combo does not trigger emergency', 'DESTROY' not in e.lines() and e.p.poll() is None)
+        e.down(0, 500, 500)  # jari tetap di layar selama tombol volume ditahan
+        e.key(KEY_VOLUMEUP, 1)
+        e.key(KEY_VOLUMEDOWN, 1)
+        time.sleep(4.0)
+        e.key(KEY_VOLUMEUP, 0)
+        e.key(KEY_VOLUMEDOWN, 0)
+        e.move(0, 520, 500)
+        e.up(0)
+        time.sleep(0.4)
+        L = e.lines()
+        check('vol+ & vol- 4s: bridge keeps running', 'DESTROY' not in L and e.p.poll() is None)
+        cs, _ = decode(L)
+        check('vol+ & vol- 4s: finger stays one contact', len(cs) == 1 and cs[0]['t1'] is not None, str(cs)[:200])
+        check('vol+ & vol- 4s: BRIDGE still 1', e.cfgval('BRIDGE') == '1', str(e.cfgval('BRIDGE')))
+        st = e.cmd('status')
+        check('status: AKTIF, no emergency text', 'AKTIF' in st and 'darurat' not in st.lower(), st)
+        check('log: no emergency text', 'darurat' not in e.logtxt().lower(), e.logtxt()[-400:])
+        e.cmd('stop')
+        e.p.wait(5)
+        with open(e.cfg) as f:
+            txt = f.read()
+        with open(e.cfg, 'w') as f:
+            f.write(txt.replace('BRIDGE=1', 'BRIDGE=0'))
+        out = e.cmd('start', '-f')
+        check('start refuses while BRIDGE=0', 'dimatikan' in out, out)
     finally:
         e.stop()
 
@@ -716,7 +712,7 @@ def t26_cli_commands():
         st = e.cmd('status')
         check('status prints device', 'fts_ts' in st and 'touchfix-ts' in st, st)
         pr = e.cmd('probe')
-        check('probe finds touchscreen + volume keys', 'Layar sentuh: fts_ts' in pr and 'gpio-keys' in pr, pr)
+        check('probe finds touchscreen, no volume-key line', 'Layar sentuh: fts_ts' in pr and 'Tombol vol' not in pr, pr)
         out = e.cmd('start', '-f')
         check('second start detects running instance', 'sudah berjalan' in out, out)
         out = e.cmd('stop')

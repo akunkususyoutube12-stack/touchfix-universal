@@ -22,7 +22,7 @@ touch /tmp/go
 i=0; while ! grep -q DONE /tmp/in.txt && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done
 echo "=== STATUS END"; /tfbridge status; ps | grep -v grep | grep evrec
 sleep 1
-for f in in f v; do echo "=== FILE $f"; cat /tmp/$f.txt; done
+for f in in f v statusvol; do echo "=== FILE $f"; cat /tmp/$f.txt; done
 echo "=== FILE log"; cat /mod/log.txt
 echo "=== FILE cfg"; cat /mod/config.txt
 echo "=== FILE idc"; cat /tmp/devices/idc/touchfix-ts.idc

@@ -1,5 +1,5 @@
 /*
- * tfbridge - TouchFix Universal v2.1
+ * tfbridge - TouchFix Universal
  *
  * Mengambil alih layar sentuh asli (EVIOCGRAB) lalu meneruskan semua sentuhan
  * lewat layar sentuh virtual (uinput) bernama "touchfix-ts". Di tengah jalan:
@@ -13,7 +13,7 @@
  *
  * Proses:
  *   penjaga/supervisor (prioritas normal) - memantau detak bridge (watchdog),
- *     tombol darurat Vol+ & Vol- (tahan 3 detik), restart kalau crash.
+ *     restart kalau crash. Tombol volume tidak dibaca sama sekali.
  *   bridge (prioritas real-time rendah) - baca layar asli, tulis ke virtual.
  * Kalau bridge mati/crash, kernel otomatis melepas layar asli (fd ditutup),
  * jadi layar langsung kembali normal.
@@ -50,7 +50,7 @@
 #include <linux/input.h>
 #include <linux/uinput.h>
 
-#define VERSION "v2.2"
+#define VERSION "v2.3"
 #define VNAME "touchfix-ts"
 #define MODID "touchfix_universal"
 
@@ -646,23 +646,6 @@ static int find_touch(Dev *out, const char *want, int list)
     if (s >= 0) *out = c->best;
     free(c);
     return s;
-}
-
-typedef struct {
-    int fds[8];
-    char names[8][64];
-    int n;
-} KeyCtx;
-
-static int key_cb(int fd, const Dev *d, void *ctx)
-{
-    KeyCtx *k = ctx;
-    if (!strcmp(d->name, VNAME) || !tbit(d->ev, EV_KEY)) return 0;
-    if (!(tbit(d->key, KEY_VOLUMEUP) || tbit(d->key, KEY_VOLUMEDOWN))) return 0;
-    if (k->n >= 8) return 0;
-    snprintf(k->names[k->n], sizeof k->names[0], "%s", d->name);
-    k->fds[k->n++] = fd;
-    return 1;
 }
 
 /* ================= file konfigurasi Android (IDC/KL/KCM) ================= */
@@ -2457,20 +2440,18 @@ static int sleep_sig(int sigfd, int ms)
 }
 
 typedef struct {
-    int stop, emerg, watchdog;
+    int stop, watchdog;
 } WatchRes;
 
-static int watch_child(pid_t pid, int hbfd, int sigfd, KeyCtx *keys, WatchRes *wr)
+static int watch_child(pid_t pid, int hbfd, int sigfd, WatchRes *wr)
 {
-    struct pollfd pf[10];
-    int vup = 0, vdn = 0, grabbed = 0, status = 0;
-    int64_t last_hb = now_us(), kill_at = 0, combo0 = 0;
+    struct pollfd pf[2];
+    int grabbed = 0, status = 0;
+    int64_t last_hb = now_us(), kill_at = 0;
     for (;;) {
-        int nf = 0;
-        pf[nf].fd = hbfd; pf[nf].events = POLLIN; pf[nf].revents = 0; nf++;
-        pf[nf].fd = sigfd; pf[nf].events = POLLIN; pf[nf].revents = 0; nf++;
-        for (int i = 0; i < keys->n; i++) { pf[nf].fd = keys->fds[i]; pf[nf].events = POLLIN; pf[nf].revents = 0; nf++; }
-        poll(pf, (nfds_t)nf, 250);
+        pf[0].fd = hbfd; pf[0].events = POLLIN; pf[0].revents = 0;
+        pf[1].fd = sigfd; pf[1].events = POLLIN; pf[1].revents = 0;
+        poll(pf, 2, 250);
         int64_t t = now_us();
         if (pf[0].revents & POLLIN) {
             char b[64];
@@ -2499,30 +2480,7 @@ static int watch_child(pid_t pid, int hbfd, int sigfd, KeyCtx *keys, WatchRes *w
                 }
             }
         }
-        for (int i = 0; i < keys->n; i++) {
-            if (!(pf[2 + i].revents & POLLIN)) continue;
-            struct kev kb[32];
-            ssize_t r;
-            while ((r = read(keys->fds[i], kb, sizeof kb)) > 0) {
-                for (int j = 0; j < (int)(r / (ssize_t)sizeof(struct kev)); j++) {
-                    if (kb[j].type != EV_KEY) continue;
-                    if (kb[j].code == KEY_VOLUMEUP) vup = kb[j].value != 0;
-                    if (kb[j].code == KEY_VOLUMEDOWN) vdn = kb[j].value != 0;
-                }
-            }
-        }
-        if (vup && vdn) {
-            if (!combo0) combo0 = t;
-            else if (t - combo0 >= 3000000 && !wr->emerg) {
-                wr->emerg = 1;
-                logm("DARURAT: Vol+ dan Vol- ditahan 3 detik -> TouchFix dimatikan");
-                kill(pid, SIGTERM);
-                kill_at = t + 2000000;
-            }
-        } else {
-            combo0 = 0;
-        }
-        if (grabbed && !wr->stop && !wr->emerg && t - last_hb > 3000000) {
+        if (grabbed && !wr->stop && t - last_hb > 3000000) {
             logm("Watchdog: bridge tidak merespons %lld ms -> dihentikan paksa", (long long)((t - last_hb) / 1000));
             kill(pid, SIGKILL);
             grabbed = 0;
@@ -2555,10 +2513,7 @@ static int supervise(void)
     sigprocmask(SIG_BLOCK, &ss, NULL);
     int sigfd = signalfd(-1, &ss, SFD_NONBLOCK | SFD_CLOEXEC);
 
-    KeyCtx *keys = calloc(1, sizeof *keys);
-    if (keys) scan_inputs(key_cb, keys);
-    logm("=== TouchFix Universal %s mulai (pid %d) | tombol darurat: %s ===", VERSION, (int)getpid(),
-         keys && keys->n ? "Vol+ & Vol- tahan 3 detik" : "TIDAK ADA (tombol volume tidak ditemukan)");
+    logm("=== TouchFix Universal %s mulai (pid %d) ===", VERSION, (int)getpid());
 
     int crashes = 0, verify_retry = 0, restarts = 0;
     int64_t crash_t[8];
@@ -2578,24 +2533,15 @@ static int supervise(void)
         if (pid == 0) {
             close(hb[0]);
             close(sigfd);
-            if (keys) for (int i = 0; i < keys->n; i++) close_input(keys->fds[i]);
             _exit(bridge_main(hb[1]));
         }
         close(hb[1]);
         fcntl(hb[0], F_SETFL, O_NONBLOCK);
         super_state("berjalan", pid, restarts);
-        WatchRes wr = {0, 0, 0};
-        KeyCtx none;
-        memset(&none, 0, sizeof none);
-        int st = watch_child(pid, hb[0], sigfd, keys ? keys : &none, &wr);
+        WatchRes wr = {0, 0};
+        int st = watch_child(pid, hb[0], sigfd, &wr);
         close(hb[0]);
         if (wr.stop) { super_state("dihentikan", 0, restarts); break; }
-        if (wr.emerg) {
-            cfg_set("BRIDGE", "0");
-            super_state("mati (tombol darurat)", 0, restarts);
-            notify("TouchFix dimatikan (tombol darurat). Nyalakan lagi: su -c touchfix on");
-            break;
-        }
         int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
         if (!wr.watchdog && code == 0) { super_state("berhenti", 0, restarts); break; }
         if (code == 2) { super_state("berhenti: perangkat tidak didukung (lihat log)", 0, restarts); break; }
@@ -2637,7 +2583,6 @@ static int supervise(void)
         restarts++;
     }
     unlink(pp);
-    free(keys);
     logm("=== TouchFix supervisor selesai ===");
     return 0;
 }
@@ -2915,7 +2860,7 @@ static int cmd_status(void)
         print_stat_lines(sta, 0);
     }
     printf("------------------------------------------\n");
-    printf("Darurat     : tahan Vol+ & Vol- 3 detik = TouchFix mati\n");
+    printf("Matikan     : su -c 'touchfix off'\n");
     printf("Bantuan     : su -c 'touchfix help'\n");
     return 0;
 }
@@ -2940,14 +2885,6 @@ static int cmd_probe(int quiet)
     printf("  IDC asli  : %s\n", find_devfile(&d, "idc", "idc", f, sizeof f) ? f : "(tidak ada, bawaan Android)");
     printf("  KL asli   : %s\n", find_devfile(&d, "keylayout", "kl", f, sizeof f) ? f : "(tidak ada, Generic.kl)");
     printf("uinput      : %s\n", uin ? "ada" : "TIDAK ADA (modul tidak bisa jalan)");
-    KeyCtx *k = calloc(1, sizeof *k);
-    if (k) {
-        scan_inputs(key_cb, k);
-        printf("Tombol vol. : ");
-        for (int i = 0; i < k->n; i++) { printf("%s%s", i ? ", " : "", k->names[i]); close_input(k->fds[i]); }
-        printf("%s\n", k->n ? "" : "tidak ditemukan (tombol darurat tidak bisa dipakai)");
-        free(k);
-    }
     return (d.nslots > 0 && uin) ? 0 : 1;
 }
 

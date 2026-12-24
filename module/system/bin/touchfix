@@ -63,8 +63,6 @@ TouchFix Universal - sambung sentuhan putus + filter ghost touch
   su -c 'touchfix log'        lihat catatan
   su -c 'touchfix cek'        cek layar sentuh & dukungan HP
   su -c 'touchfix reset'      kembalikan pengaturan bawaan
-
-DARURAT: tahan Vol+ & Vol- 3 detik = TouchFix langsung mati.
 EOF
 }
 

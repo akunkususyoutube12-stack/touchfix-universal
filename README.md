@@ -4,7 +4,7 @@ Modul Magisk untuk layar sentuh yang **suka putus-putus** (sentuhan hilang sesaa
 
 > **English TL;DR.** A Magisk module that sits between the touchscreen and Android. It grabs the real touchscreen (`EVIOCGRAB`) and re-emits every touch through a virtual uinput touchscreen. On the way it stitches short false lifts (touch dropouts) into one continuous touch and filters ghost blips. It is device-agnostic: no vendor registers, only evdev and uinput.
 
-**Versi terbaru: v2.2.** Download: [`release/touchfix-universal-v2.2.zip`](release/touchfix-universal-v2.2.zip)
+**Versi terbaru: v2.3.** Download: [`release/touchfix-universal-v2.3.zip`](release/touchfix-universal-v2.3.zip)
 
 ---
 
@@ -60,8 +60,9 @@ TouchFix mengambil alih layar sentuh, jadi pengamannya dibuat berlapis:
 3. **Hanya mengambil alih saat tidak ada jari di layar.**
 4. **Cek 2 setelah sentuhan pertama.** Memastikan sentuhan dari layar virtual benar-benar diterima Android. Kalau tidak, TouchFix mati sendiri dan tetap mati.
 5. **Watchdog.** Proses penjaga terpisah mematikan bridge yang tidak merespons lebih dari 3 detik.
-6. **Tombol darurat.** Tahan **Vol+ & Vol- selama 3 detik**, TouchFix langsung mati dan tetap mati walau reboot. Nyalakan lagi dengan `su -c 'touchfix on'`.
-7. **Terlalu sering error** (5 kali dalam 10 menit) membuat TouchFix berhenti sampai reboot.
+6. **Terlalu sering error** (5 kali dalam 10 menit) membuat TouchFix berhenti sampai reboot.
+
+Sejak v2.3 tidak ada lagi tombol darurat. Tombol volume tidak dibaca sama sekali, jadi TouchFix tidak bisa mati sendiri karena volume tertekan. Untuk mematikan: `su -c 'touchfix off'`. Kalau suatu saat layar sama sekali tidak bisa disentuh dan TouchFix tidak mati sendiri, pakai Safe Mode Magisk: semua modul dimatikan, lalu bisa dinyalakan lagi dari aplikasi Magisk. Caranya ada di [FAQ Magisk](https://topjohnwu.github.io/Magisk/faq.html).
 
 ## Pasang
 
@@ -72,7 +73,7 @@ Syarat:
 - CPU arm64 atau arm 32-bit
 
 Langkah:
-1. Download [`touchfix-universal-v2.2.zip`](release/touchfix-universal-v2.2.zip).
+1. Download [`touchfix-universal-v2.3.zip`](release/touchfix-universal-v2.3.zip).
 2. Buka Magisk → Modules → Install from storage → pilih zip.
 3. Reboot.
 4. Cek di Termux dengan `su -c touchfix`. Harus muncul `Status : AKTIF`, dan `Cek sentuh : ok` setelah layar disentuh sekali.
@@ -156,7 +157,7 @@ Hasilnya `out/touchfix-universal-<versi>.zip`. Binary dibuat statis (musl) untuk
 ./build.sh test
 ```
 
-Menjalankan 112 cek di PC dengan layar sentuh palsu (FIFO), antara lain: sambung putus, tap cepat yang tidak boleh tergabung, dua jari, usapan cepat, filter ghost (termasuk ghost yang melompat dan zig-zag), peredam loncatan posisi, mode cas (charger palsu dicolok dan dicabut), tombol darurat, watchdog, cek Android gagal/berhasil, reload pengaturan, dan `SYN_DROPPED`. Tes yang sama bisa dijalankan untuk binary arm64/arm lewat `qemu-user`; lihat variabel `TFB_BIN`, `TFB_PRE`, dan `TFB_KEV32` di `test/harness.py`.
+Menjalankan 111 cek di PC dengan layar sentuh palsu (FIFO), antara lain: sambung putus, tap cepat yang tidak boleh tergabung, dua jari, usapan cepat, filter ghost (termasuk ghost yang melompat dan zig-zag), peredam loncatan posisi, mode cas (charger palsu dicolok dan dicabut), tombol volume yang ditahan lama tidak mematikan TouchFix, watchdog, cek Android gagal/berhasil, reload pengaturan, dan `SYN_DROPPED`. Tes yang sama bisa dijalankan untuk binary arm64/arm lewat `qemu-user`; lihat variabel `TFB_BIN`, `TFB_PRE`, dan `TFB_KEV32` di `test/harness.py`.
 
 Tes di kernel Linux asli (evdev + uinput) lewat VM qemu:
 
@@ -164,14 +165,14 @@ Tes di kernel Linux asli (evdev + uinput) lewat VM qemu:
 KERNEL=/path/ke/vmlinuz ./test/vm/run.sh
 ```
 
-Di dalam VM dibuat layar sentuh palsu "fts_ts" dan tombol volume memakai uinput. Yang dicek: layar asli benar-benar terkunci selama aktif, sambung putus, usapan cepat, tombol gestur, mode cas (ghost singkat, ghost yang melompat, swipe asli, loncatan posisi, lalu charger dicabut), `kill -9` yang langsung mengembalikan layar, restart otomatis, dan tombol darurat. Butuh `qemu-system-x86_64`, busybox statis, dan kernel dengan `CONFIG_INPUT_UINPUT=y`.
+Di dalam VM dibuat layar sentuh palsu "fts_ts" dan tombol volume memakai uinput. Yang dicek: layar asli benar-benar terkunci selama aktif, sambung putus, usapan cepat, tombol gestur, mode cas (ghost singkat, ghost yang melompat, swipe asli, loncatan posisi, lalu charger dicabut), `kill -9` yang langsung mengembalikan layar, restart otomatis, dan Vol+ & Vol- yang ditahan 4 detik tidak mematikan TouchFix. Butuh `qemu-system-x86_64`, busybox statis, dan kernel dengan `CONFIG_INPUT_UINPUT=y`.
 
-**Sudah dicoba di HP:** v2.0 dan v2.1 di Redmi Note 10S (rosemary, FocalTech FT3418), crDroid Android 11. v2.2 baru dites lewat tes di atas.
+**Sudah dicoba di HP:** v2.0 dan v2.1 di Redmi Note 10S (rosemary, FocalTech FT3418), crDroid Android 11. v2.2 dan v2.3 baru dites lewat tes di atas.
 
 ## Struktur repo
 
 ```
-src/tfbridge.c          daemon: bridge, penjaga (watchdog + tombol darurat), dan perintah
+src/tfbridge.c          daemon: bridge, penjaga (watchdog), dan perintah
 module/                 isi modul Magisk (binary dibuat oleh build.sh)
   system/bin/touchfix   perintah pengaturan untuk Termux
 test/harness.py         tes otomatis dengan layar sentuh palsu
@@ -187,6 +188,7 @@ Magisk → Modules → TouchFix Universal → Remove → reboot. File `touchfix-
 
 ## Riwayat versi
 
+- **v2.3** Tombol darurat Vol+ & Vol- dihapus. Tombol volume tidak dibaca sama sekali, jadi TouchFix tidak lagi bisa mati sendiri saat tombol volume tertekan, misalnya waktu main game.
 - **v2.2** Filter ghost lebih pintar: ghost yang melompat-lompat atau zig-zag tidak lolos, loncatan posisi diredam, dan mode `auto` juga mengenali ghost zig-zag. Mode cas: selama HP dicas, filter ghost otomatis menyala dan lebih kuat (perintah baru `touchfix cas`). `touchfix live` mencatat setiap sentuhan dan bisa sampai 10 menit.
 - **v2.1** Usapan cepat (scroll, swipe) dilepas memakai jeda tap supaya layar tidak terasa tersendat. Perintah baru `touchfix scroll`.
 - **v2.0** Versi pertama TouchFix Universal: bridge uinput, sambung putus, filter ghost, dan pengaman berlapis.

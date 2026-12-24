@@ -3,7 +3,7 @@ OLD=/data/adb/modules/touchfix_rosemary
 PREV=/data/adb/modules/touchfix_universal
 
 ui_print " "
-ui_print "  TouchFix Universal v2.2"
+ui_print "  TouchFix Universal v2.3"
 ui_print "  sambung sentuhan putus + filter ghost touch"
 ui_print " "
 
@@ -48,5 +48,5 @@ fi
 
 ui_print " "
 ui_print "  Setelah reboot cek di Termux:  su -c touchfix"
-ui_print "  DARURAT: tahan Vol+ & Vol- 3 detik = TouchFix mati"
+ui_print "  Matikan kapan saja:            su -c 'touchfix off'"
 ui_print " "
